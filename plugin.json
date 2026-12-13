@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "parallax",
+  "version": "0.13.0",
+  "description": "Multi-agent experiments on durable S2 streams: topologies, rounds, probes, forks.",
+  "repository": "https://github.com/s2-streamstore/parallax",
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Parallax",
+        "shortDescription": "Multi-agent experiments on S2",
+        "defaultPrompt": [
+          "Use $parallax to split evidence across four agents and compare isolated, team and open topologies.",
+          "Use $parallax to fork a run at round 2 and test whether one bridge between teams changes the outcome.",
+          "Use $parallax to put three researchers with web search on a hard question and let them organize their own channels."
+        ]
+      }
+    }
+  }
+}

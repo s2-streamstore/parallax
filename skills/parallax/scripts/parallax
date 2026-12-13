@@ -1,0 +1,13 @@
+#!/bin/sh
+# Run the Parallax CLI: an installed binary, or a build from the source checkout.
+set -eu
+here=$(CDPATH='' cd -P "$(dirname "$0")" && pwd)
+root=$(dirname "$(dirname "$(dirname "$here")")")
+if command -v parallax >/dev/null 2>&1 && parallax step --help >/dev/null 2>&1; then
+    exec parallax "$@"
+fi
+if [ -f "$root/src/journal.rs" ] && command -v cargo >/dev/null; then
+    exec cargo run --quiet --release --manifest-path "$root/Cargo.toml" -- "$@"
+fi
+echo "Install Parallax: cargo install --path <checkout>" >&2
+exit 1

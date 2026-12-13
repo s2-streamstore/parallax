@@ -4,214 +4,104 @@
       <img src="logo.svg" alt="parallax" height="60"/>
     </a>
   </p>
-
-  <p>
-    <a href="https://discord.gg/vTCs7kMkAf"><img src="https://img.shields.io/discord/1209937852528599092?logo=discord&label=discord" /></a>
-    <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" /></a>
-    <a href="https://s2.dev"><img src="https://img.shields.io/badge/powered%20by-S2-6366f1" /></a>
-  </p>
-
-  <p>Multi-agent research on S2 streams for independent reasoning and structured convergence.</p>
 </div>
 
-> **Note:** This is a vibecoded proof of concept. Expect rough edges.
+# Parallax
 
----
+Multi-agent experiments on durable streams.
 
-Most AI research tools run one model, in one context, asking itself to consider multiple perspectives. Parallax spawns independent agent cohorts on isolated S2 streams. Each group reasons without seeing what the others are doing, then synthesizes after the fact. S2 streams can be dynamically created to execute any reasoning strategy.
+Give agents different evidence, roles, models and tools. Decide who can hear whom, run rounds, steer between them, privately probe what each agent believes, fork at any point and replicate. Every event lives in [S2](https://s2.dev), so any run can be replayed, audited and branched without repeating a model call.
 
-## Getting started
+Background: [Coordinating adversarial AI agents](https://s2.dev/blog/distributed-ai-agents) explains why independent reasoning needs separate contexts and why a stream is the right boundary. Parallax is the lab built on that idea.
 
-1. Get an S2 access token (it's free) from [s2.dev/dashboard](https://s2.dev/dashboard) and create a basin.
+## Install
 
-2. Build and install:
-   ```bash
-   cargo build --release
-   cp target/release/parallax ~/.local/bin/parallax
-   ```
-
-3. Configure:
-   ```bash
-   mkdir -p ~/.config/parallax
-   cat > ~/.config/parallax/config.toml << EOF
-   [s2]
-   access_token = "your-s2-token"
-   basin = "your-basin"
-
-   [anthropic]
-   # optional model override used by local Claude planner
-   model = "claude-sonnet-4-5-20250929"
-   EOF
-   ```
-
-   Or via env vars: `S2_ACCESS_TOKEN`, `PARALLAX_BASIN`, `PARALLAX_MODEL`.
-
-   > The planner now runs through a local CLI backend.
-   > It defaults to `claude`; use `--planner-agent codex` only when you want Codex for planning.
-
-4. Initialize the basin once (required before first use):
-   ```bash
-   parallax init your-basin
-   ```
-
-5. Run your first research session:
-   ```bash
-   parallax research "What are the biggest risks for a coffee shop business in 2026?" \
-     --hint "adversarial: bulls vs bears vs analysts" \
-     --groups 3 --agents-per-group 2 --max-messages 15
-   ```
-
-If planning fails because a backend CLI is missing, either install it (`claude` or `codex`) or switch planner backend:
-
-```bash
-parallax research "..." --planner-agent codex
-parallax research "..." --planner-agent claude
+```sh
+cargo install --locked --path .
 ```
 
-## Usage
+That is all. S2 Lite is compiled in. Without a cloud basin, Parallax starts it on first use as a local server under `~/.parallax` (loopback only, data on disk) and keeps it running until `parallax lite stop`. To keep experiments in S2 cloud instead, set `PARALLAX_BASIN` and `S2_ACCESS_TOKEN`, or put them in `~/.config/parallax/config.toml`. `--local` forces the local server.
 
-### Adversarial cohorts
+Agents run through the `claude` or `codex` CLIs you already have signed in, or through any script.
 
-```bash
-parallax research "Should we expand our business outside of SF?" \
-  --hint "adversarial: bulls vs bears vs market analysts" \
-  --groups 3 --agents-per-group 2 --max-messages 15
+## Example
+
+Four engineers each hold one fact about an outage. The two decisive facts sit on the security team, and the ops team only talks to itself.
+
+```sh
+parallax new backup --spec examples/backup.json    # agents, private facts, teams, hidden truth
+parallax step backup --dry-run                     # 4 model calls
+parallax step backup --rounds 2                    # run; answers print as they arrive
+parallax round backup                              # who heard whom, what each agent received
+
+parallax fork backup bridged --round 1             # copy round 1, no model calls
+parallax link bridged ops-1 sec --mode r           # treatment: one read link across teams
+parallax step bridged
+parallax answers backup bridged                    # control vs treatment, round by round
+
+parallax replicate bridged --round 1 --n 5 --rounds 1
+parallax stats 'bridged.*'                         # accuracy, mean ± 95% CI over 5 runs
+parallax probe bridged '*' "What would change your mind?"
+parallax log bridged --agent ops-1 --full          # exactly what ops-1 saw and said
 ```
-
-Three independent groups research the same question. No group sees another's findings until synthesis. The planner designs the methodology and the moderator drives it.
-
-### Delphi forecasting
-
-```bash
-parallax research "What % of production AI agent deployments will require \
-  durable stream infrastructure by 2028?" \
-  --hint "delphi forecasting, 3 rounds" \
-  --groups 5 --agents-per-group 1 --max-messages 5
-```
-
-Five independent panelists estimate. The moderator aggregates, feeds the aggregate back as context, and runs another round. Estimates converge.
-
-### Join a running swarm from another machine
-
-```bash
-parallax join <swarm-id>
-parallax join <swarm-id> --group "bears" --agent codex
-parallax join <swarm-id> --agent human  # participate yourself
-```
-
-Any machine with credentials can join. The strategy is read from S2.
-
-### Watch live
-
-```bash
-parallax watch
-parallax watch --id <swarm-id>
-```
-
-### Steer agents mid-run
-
-```bash
-parallax message <swarm-id> "focus on the regulatory angle" --to "bears"
-parallax message <swarm-id> "wrap up and synthesize"
-```
-
-### Convergence controls
-
-Use these flags to bound long-running moderator flows:
-
-```bash
-parallax research "Analyze GTM risks for a new B2B SaaS launch" \
-  --max-dynamic-streams 4 \
-  --max-phase-transitions 3 \
-  --timeout 15
-```
-
-- `--max-dynamic-streams <n>`: cap moderator-created streams (`0` disables dynamic stream creation).
-- `--max-phase-transitions <n>`: force conclude after `n` `start_phase` transitions (default: `3`).
-- `--timeout <minutes>`: wall-clock timeout for the research run; on expiry, conclude and synthesize.
 
 ## How it works
 
-```
-parallax research "..."
-       |
-       v
-  Planner (Claude)
-  designs strategy JSON
-  ────────────────────────────────────────────────────
-  topology: groups / rounds / hierarchical / custom
-  agent_mode: persistent_chat / one_shot
-  aggregation: when and how to synthesize
-  ────────────────────────────────────────────────────
-       |
-       v
-  Executor spawns agents on S2 streams
-
-  group/bulls  ---- Agent ---- Agent -------------------► tail
-  group/bears  ---- Agent ---- Agent -------------------► tail
-  group/macro  ---- Agent ---- Agent -------------------► tail
-
-  (streams are isolated - no cross-reading during generation)
-       |
-       v
-  Autonomous moderator reads all streams
-  decides: steer / spawn breakout / start next phase / conclude
-       |
-       v
-  Synthesis - final report
-```
-
-Agents are persistent `claude` or `codex` sessions with bidirectional `stream-json` I/O. They read from their stream in real time, respond, and the response is appended back. All state lives in S2 - crash and resume from the tail.
-
-## Mix Claude and Codex
-
-```bash
-parallax research "Audit the auth module for security issues" \
-  --hint "use codex for code review, claude for threat modeling" \
-  --groups 2 --agents-per-group 2
-```
-
-The planner assigns backends per group. Claude agents have full tool access (WebSearch, WebFetch, Bash). Codex agents run with full permissions in this integration and are useful for verification and implementation-heavy workflows.
+| | |
+|---|---|
+| Experiment | One S2 stream, `x/<id>/log`. Every event goes there in order: the brief, agents, channels, links, posts, model turns, probes, failures and notes. |
+| State | A fold over the log. Any prefix is a complete experiment. |
+| Fork | A copy of a prefix. Branches share history and copied turns are never re-run. |
+| Channel | Its own stream, `x/<id>/ch/<name>`, which you can read or tail with S2 tools. A link added later delivers the backlog, just like reading a stream from the start. |
+| Round | Every selected agent takes one turn concurrently, on a snapshot. A turn records `until` (the log position it saw), its exact input, the posts it received, its output and its cost. |
+| Writes | Compare-and-append: concurrent edits fail loudly instead of interleaving. |
 
 ## Commands
 
-| Command | Description |
+| Group | Commands |
 |---|---|
-| `parallax research <question>` | Start a research session |
-| `parallax join <swarm-id>` | Join an existing session |
-| `parallax watch` | Tail the events stream |
-| `parallax message <swarm-id> <msg>` | Steer agents mid-run |
-| `parallax code-review <task>` | Claude writes, Codex reviews |
-| `parallax init <basin>` | Initialize an S2 basin |
+| Design | `new [--spec FILE]` · `brief` (question, options, hidden truth, budget, autonomy) · `agent` · `remove` · `channel` |
+| Wire | `link <agents> <channels> --mode rw\|r\|w\|off` · `wire <shape> [--reset]` |
+| Run | `step [--rounds N] [--rewire SHAPE] [--until-stable N] [--dry-run]` · `post` (inject a message) · `probe` (a private question no agent sees) · `note` |
+| Observe | `round` (wiring, deliveries, answer moves, who read each post) · `answers` · `show` · `log [--full]` · `tail` |
+| Compare | `fork [--round R]` · `replicate --n N` · `stats 'name.*'` · `export 'name.*'` (one CSV row per turn, for pandas or R) |
+| Storage | `ls` · `lite status\|start\|stop` · `init <basin>` |
 
-**research flags:** `--hint`, `--groups`, `--agents-per-group`, `--max-messages`, `--max-dynamic-streams`, `--max-phase-transitions`, `--timeout`, `--agent`, `--planner-agent`, `--model`
+Every command has `--help`, and the reporting commands take `--json`.
 
-**join flags:** `--group`, `--agent`, `--max-turns`, `--context`, `--dir`
+**Topologies.** `all` · `isolated` · `complete` · `ring` · `star:HUB` · `edges:a>b,b<>c` · `random:K[:SEED]` · `match[:SEED]` (random pairs) · `disagree[:SEED]` (pairs agents whose current answers differ, never using the truth) · `teams:red=a,b/blue=c,d`. `step --rewire SHAPE` draws a fresh topology before every round. With `--autonomy true`, agents open, join and leave channels themselves.
 
-## Feedback
+**Agents.** Each agent has a role, private context, backend (`claude`, `codex` or `script:<command>`), model, effort and tools (`WebSearch`, `WebFetch`, `Read`, `Grep`, `Glob`, with `--cwd` pointing at a codebase). A turn returns posts, an answer, a confidence and private memory, validated against a JSON schema. Anything an agent was not allowed to do is dropped and recorded. Claude turns also record the exact model version and how many tool steps were taken, and a turn that had tools but used none is flagged.
 
-Use [GitHub Issues](https://github.com/s2-streamstore/parallax/issues) to report bugs or request features.
+**Specs.** A JSON file describes a whole design: question, options, truth, budget, agents (with `count` and per-copy `contexts`), channels, topology, opening posts and notes. See [examples/backup.json](examples/backup.json) and the [skill](skills/parallax/SKILL.md#spec).
 
-## Troubleshooting
+## Patterns from the post
 
-If you see:
+| Pattern | In Parallax | Example |
+|---|---|---|
+| Isolated cohorts | One channel per cohort. A record in `group-for` is invisible to readers of `group-against`. | [examples/adversarial.json](examples/adversarial.json) |
+| Moderator | An agent with read-only links into every cohort and a write-only `guidance` channel, or Claude steering between rounds. | same |
+| Synthesis | The moderator's answer, or `probe` a reader of all cohorts at the end. | same |
+| Delphi | Panelists share no channel. After each round, post the median and range to a read-only `feedback` channel. | [examples/delphi.json](examples/delphi.json) |
+| A person joins | `parallax post <id> <channel> "…" --as alice` | |
+| Audit how a conclusion formed | `log --full`, `round`, and S2 timestamps on every record | |
+| Resume after a crash | Nothing to do: state is the log. Run the next `step`. | |
+
+## Claude Code plugin
 
 ```text
-S2 error: stream_not_found: Stream not found
+/plugin install parallax --marketplace s2-streamstore/parallax
 ```
 
-you likely skipped basin initialization. Run:
+Then ask `/parallax <question>`. The [skill](skills/parallax/SKILL.md) gives Claude the research loop: frame a hypothesis, design, preview cost, run, steer between rounds, fork a control, replicate and report with run IDs. The plugin needs the `parallax` binary on `PATH`.
 
-```bash
-parallax init <your-basin>
+With Codex: `codex plugin marketplace add "$PWD"`, then `codex plugin add parallax@s2-streamstore`.
+
+## Development
+
+```sh
+cargo test
+cargo build && python3 tests/e2e.py   # private S2 Lite, scripted agents, no model calls
 ```
 
-then retry your command.
-
-## Reach out
-
-Join the [Discord](https://discord.gg/vTCs7kMkAf) or email [hi@s2.dev](mailto:hi@s2.dev).
-
-## License
-
-[MIT](./LICENSE)
+[MIT](LICENSE)
