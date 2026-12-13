@@ -1,0 +1,17 @@
+{
+  "name": "s2-streamstore",
+  "owner": {
+    "name": "S2",
+    "url": "https://s2.dev"
+  },
+  "plugins": [
+    {
+      "name": "parallax",
+      "source": "./",
+      "description": "Multi-agent experiments on durable S2 streams."
+    }
+  ],
+  "metadata": {
+    "description": "S2 plugins for agents"
+  }
+}

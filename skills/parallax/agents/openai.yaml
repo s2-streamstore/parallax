@@ -1,0 +1,4 @@
+interface:
+  display_name: "Parallax"
+  short_description: "Multi-agent experiments on durable S2 streams"
+  default_prompt: "Use $parallax to design an experiment with agents holding different evidence, wire a topology, run a few rounds locally, and compare a fork."

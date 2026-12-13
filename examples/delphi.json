@@ -1,0 +1,18 @@
+{
+  "question": "What is the probability that by the end of 2028 most production multi-agent deployments use durable stream or log infrastructure for agent communication? Answer with a percentage, like '65%'.",
+  "context": "Delphi method: you forecast independently. Between rounds you see only anonymous summary statistics of the panel's forecasts in the feedback channel, never who said what or why. Revise only if the statistics give you a reason to.",
+  "budget": 15,
+  "defaults": {"backend": "claude", "model": "sonnet"},
+  "agents": [
+    {"name": "panelist", "count": 5, "contexts": [
+      "Your lens: distributed-systems engineer who has run queues and logs in production.",
+      "Your lens: applied-AI engineer shipping agent products on tight deadlines.",
+      "Your lens: skeptical analyst who discounts vendor narratives.",
+      "Your lens: platform lead at a large company with compliance and audit needs.",
+      "Your lens: open-source framework maintainer watching what developers actually adopt."]}
+  ],
+  "channels": [
+    {"name": "feedback", "about": "anonymous panel statistics from the facilitator", "readers": ["panelist-1", "panelist-2", "panelist-3", "panelist-4", "panelist-5"]}
+  ],
+  "notes": ["Delphi: panelists never talk to each other. After each round the facilitator posts the median and range to `feedback` (parallax answers --json, then parallax post). Compare median and spread by round; convergence is not accuracy."]
+}

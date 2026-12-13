@@ -1,0 +1,17 @@
+{
+  "question": "Should a team building multi-agent systems put agent communication on durable streams instead of direct calls between agents? Give a recommendation and the strongest reason.",
+  "context": "Two cohorts argue opposite sides without seeing each other. A moderator reads both and writes the synthesis.",
+  "budget": 20,
+  "defaults": {"backend": "claude", "model": "sonnet"},
+  "agents": [
+    {"name": "for", "count": 2, "role": "Argue FOR durable streams as the substrate. Build the strongest honest case; concede real weaknesses."},
+    {"name": "against", "count": 2, "role": "Argue AGAINST: direct calls or in-memory queues are enough. Build the strongest honest case; concede real weaknesses."},
+    {"name": "moderator", "role": "You read both cohorts but belong to neither. Do not take a side early. In posts, ask each cohort the question that would most change your mind. Your answer is the synthesis: where the cohorts actually disagree, and what evidence would settle it."}
+  ],
+  "channels": [
+    {"name": "group-for", "about": "the FOR cohort's private stream", "members": ["for-1", "for-2"], "readers": ["moderator"]},
+    {"name": "group-against", "about": "the AGAINST cohort's private stream", "members": ["against-1", "against-2"], "readers": ["moderator"]},
+    {"name": "guidance", "about": "questions from the moderator", "writers": ["moderator"], "readers": ["for-1", "for-2", "against-1", "against-2"]}
+  ],
+  "notes": ["Adversarial cohorts: isolation is structural. A record in group-for is invisible to readers of group-against; only the moderator reads across."]
+}

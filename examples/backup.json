@@ -1,0 +1,17 @@
+{
+  "question": "Why did the nightly backup job fail on Tuesday?",
+  "options": ["disk full", "expired credentials"],
+  "truth": "expired credentials",
+  "budget": 24,
+  "defaults": {"backend": "claude", "model": "haiku"},
+  "agents": [
+    {"name": "ops", "count": 2, "role": "On-call SRE", "contexts": [
+      "Disk usage on the backup host reached 91% on Monday evening, up from 70% last week.",
+      "A disk-space warning fired Monday night and nobody acknowledged it."]},
+    {"name": "sec", "count": 2, "role": "Security engineer", "contexts": [
+      "Service account keys were rotated Tuesday at 01:00. The backup job's config was not updated.",
+      "The backup job failed at 02:00 with HTTP 403 Forbidden before writing any bytes."]}
+  ],
+  "wire": "teams:ops=ops-1,ops-2/sec=sec-1,sec-2",
+  "notes": ["H1: with team-only channels the ops team settles on 'disk full'; one read link into sec fixes it."]
+}

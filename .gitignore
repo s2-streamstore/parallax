@@ -5,5 +5,5 @@ target/
 __pycache__/
 .pytest_cache/
 .coverage
-calc-app/
-todo-api/
+
+/.parallax/

@@ -1,0 +1,19 @@
+{
+  "name": "parallax",
+  "version": "0.13.0",
+  "description": "Multi-agent experiments on durable S2 streams: wire topologies, run rounds, steer between rounds, probe beliefs, fork and compare.",
+  "author": {
+    "name": "S2",
+    "url": "https://s2.dev"
+  },
+  "homepage": "https://github.com/s2-streamstore/parallax",
+  "repository": "https://github.com/s2-streamstore/parallax",
+  "license": "MIT",
+  "keywords": [
+    "multi-agent",
+    "experiments",
+    "s2",
+    "streams",
+    "research"
+  ]
+}

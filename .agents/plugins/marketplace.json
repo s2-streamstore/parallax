@@ -1,0 +1,12 @@
+{
+  "name": "s2-streamstore",
+  "interface": { "displayName": "S2" },
+  "plugins": [
+    {
+      "name": "parallax",
+      "source": { "source": "local", "path": "./" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}
