@@ -40,7 +40,7 @@ pub struct Reply {
 
 pub fn validate_backend(b: &str) -> Result<()> {
     match b {
-        "claude" | "codex" => Ok(()),
+        "claude" | "codex" | "join" => Ok(()),
         s if s
             .strip_prefix("script:")
             .is_some_and(|c| !c.trim().is_empty()) =>
@@ -48,7 +48,7 @@ pub fn validate_backend(b: &str) -> Result<()> {
             Ok(())
         }
         _ => Err(Error::Invalid(format!(
-            "backend {b:?} must be claude, codex or script:<command>"
+            "backend {b:?} must be claude, codex, script:<command> or join"
         ))),
     }
 }
@@ -58,6 +58,9 @@ pub async fn call(c: &Call<'_>) -> Result<Reply> {
         match c.backend {
             "claude" => claude(c).await,
             "codex" => codex(c).await,
+            "join" => Err(Error::Invalid(
+                "this seat is served with `parallax join`, not called directly".into(),
+            )),
             s => match s.strip_prefix("script:") {
                 Some(cmd) => script(c, cmd).await,
                 None => Err(Error::Invalid(format!("unknown backend {s}"))),

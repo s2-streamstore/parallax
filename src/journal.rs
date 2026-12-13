@@ -211,6 +211,24 @@ pub enum Event {
     Note {
         text: String,
     },
+    /// A seat with backend `join` is open for this round: whoever serves it
+    /// with `parallax join` appends the matching turn.
+    Ask {
+        agent: String,
+        round: u32,
+        until: u64,
+    },
+    /// A synthesis of the run, written by a model that read the whole log.
+    Report {
+        by: String,
+        text: String,
+        #[serde(default)]
+        answer: String,
+        #[serde(default)]
+        confidence: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_usd: Option<f64>,
+    },
     /// This experiment copied events [0, at) from another.
     Fork {
         from: String,
@@ -231,6 +249,8 @@ impl Event {
             Event::Fail { .. } => "fail",
             Event::Probe { .. } => "probe",
             Event::Note { .. } => "note",
+            Event::Ask { .. } => "ask",
+            Event::Report { .. } => "report",
             Event::Fork { .. } => "fork",
         }
     }
@@ -241,6 +261,7 @@ impl Event {
             Event::Remove { agent }
             | Event::Link { agent, .. }
             | Event::Fail { agent, .. }
+            | Event::Ask { agent, .. }
             | Event::Probe { agent, .. } => Some(agent),
             Event::Turn(t) => Some(&t.agent),
             Event::Post { from, .. } => Some(from),
@@ -494,6 +515,11 @@ impl State {
                 self.cost_usd += cost_usd.unwrap_or(0.0);
             }
             Event::Note { .. } => {}
+            Event::Ask { .. } => {}
+            Event::Report { cost_usd, .. } => {
+                self.calls += 1;
+                self.cost_usd += cost_usd.unwrap_or(0.0);
+            }
             Event::Fork { from, at } => self.fork = Some((from.clone(), *at)),
         }
     }
@@ -656,7 +682,7 @@ pub fn round_cut(s: &State, r: u32) -> u64 {
         .iter()
         .find(|e| match &e.value {
             Event::Turn(t) => t.round > r,
-            Event::Fail { round, .. } => *round > r,
+            Event::Fail { round, .. } | Event::Ask { round, .. } => *round > r,
             _ => false,
         })
         .map(|e| e.seq)

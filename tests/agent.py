@@ -16,6 +16,12 @@ if os.environ.get("PX_AGENT_MODE") == "garbage":
     sys.exit(0)
 text = req["input"]
 props = req["schema"]["properties"]
+if "report" in props:  # the synthesis at the end of `parallax research`
+    seen = "403" in text
+    opts = props["answer"].get("enum") or ["disk", "credentials"]
+    print(json.dumps({"report": "Synthesis: the 403 points to credentials." if seen else "Synthesis: no decisive evidence.",
+                      "answer": opts[1] if seen else opts[0], "confidence": 0.7}))
+    sys.exit(0)
 if "reply" in props:  # a private probe
     print(json.dumps({"reply": "403 means credentials" if "403" in text else "probably disk", "confidence": 0.5}))
     sys.exit(0)

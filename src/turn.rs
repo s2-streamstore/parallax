@@ -256,6 +256,55 @@ pub fn admit(s: &State, agent: &str, mut out: Out) -> (Out, Vec<String>) {
     (out, rejected)
 }
 
+/// Turn a model (or human) reply into the event to record.
+#[allow(clippy::too_many_arguments)]
+pub fn outcome(
+    s: &State,
+    agent: &str,
+    round: u32,
+    until: u64,
+    input: String,
+    inbox: Vec<journal::Message>,
+    omitted: usize,
+    reply: Result<model::Reply>,
+    elapsed: Duration,
+) -> Event {
+    let parsed = reply.and_then(|r| {
+        let out: Out = serde_json::from_value(r.value.clone()).map_err(|e| {
+            Error::Model(format!(
+                "reply did not match the schema ({e}): {}",
+                clip(&r.value.to_string(), 300)
+            ))
+        })?;
+        Ok((out, r))
+    });
+    match parsed {
+        Ok((out, r)) => {
+            let (out, rejected) = admit(s, agent, out);
+            Event::Turn(Turn {
+                agent: agent.into(),
+                round,
+                until,
+                input,
+                out,
+                rejected,
+                cost_usd: r.cost_usd,
+                tokens: r.tokens,
+                tool_steps: r.tool_steps,
+                model_id: r.model_id,
+                ms: elapsed.as_millis() as u64,
+                delivered: Some(inbox.iter().map(|m| (m.seq, m.i)).collect()),
+                omitted,
+            })
+        }
+        Err(e) => Event::Fail {
+            agent: agent.into(),
+            round,
+            error: e.to_string(),
+        },
+    }
+}
+
 pub struct StepOpts {
     pub rounds: u32,
     pub agents: Option<Vec<String>>,
@@ -267,6 +316,8 @@ pub struct StepOpts {
     pub rewire: Option<String>,
     /// Stop early once no answer has changed for this many rounds in a row.
     pub stable: Option<u32>,
+    /// How long a round waits for seats served by `parallax join`.
+    pub join_wait: Duration,
 }
 
 pub struct RoundResult {
@@ -358,6 +409,21 @@ pub async fn step(store: &Store, id: &str, o: &StepOpts) -> Result<Vec<RoundResu
         }
         let round = state.round + 1;
         let until = state.tail;
+        // Seats served by `parallax join`: open them, then wait on the log.
+        let (seats, agents): (Vec<String>, Vec<String>) = agents
+            .into_iter()
+            .partition(|a| state.agents[a].def.backend == "join");
+        for seat in &seats {
+            let ask = Event::Ask {
+                agent: seat.clone(),
+                round,
+                until,
+            };
+            journal::append(store, id, &ask).await?;
+            if !o.quiet {
+                println!("r{round} waiting for {seat}: parallax join {id} --as {seat}");
+            }
+        }
         let jobs: Vec<_> = agents
             .iter()
             .map(|a| {
@@ -397,39 +463,9 @@ pub async fn step(store: &Store, id: &str, o: &StepOpts) -> Result<Vec<RoundResu
             failures: vec![],
         };
         while let Some((agent, input, reply, elapsed, inbox, omitted)) = done.next().await {
-            let event = match reply.and_then(|r| {
-                let out: Out = serde_json::from_value(r.value.clone()).map_err(|e| {
-                    Error::Model(format!(
-                        "reply did not match the schema ({e}): {}",
-                        clip(&r.value.to_string(), 300)
-                    ))
-                })?;
-                Ok((out, r))
-            }) {
-                Ok((out, r)) => {
-                    let (out, rejected) = admit(state_ref, &agent, out);
-                    Event::Turn(Turn {
-                        agent: agent.clone(),
-                        round,
-                        until,
-                        input,
-                        out,
-                        rejected,
-                        cost_usd: r.cost_usd,
-                        tokens: r.tokens,
-                        tool_steps: r.tool_steps,
-                        model_id: r.model_id.clone(),
-                        ms: elapsed.as_millis() as u64,
-                        delivered: Some(inbox.iter().map(|m| (m.seq, m.i)).collect()),
-                        omitted,
-                    })
-                }
-                Err(e) => Event::Fail {
-                    agent: agent.clone(),
-                    round,
-                    error: e.to_string(),
-                },
-            };
+            let event = outcome(
+                state_ref, &agent, round, until, input, inbox, omitted, reply, elapsed,
+            );
             let seq = journal::append(store, id, &event).await?;
             match event {
                 Event::Turn(t) => {
@@ -446,6 +482,54 @@ pub async fn step(store: &Store, id: &str, o: &StepOpts) -> Result<Vec<RoundResu
                 }
                 _ => unreachable!(),
             }
+        }
+        // Collect the seats' turns as they land in the stream.
+        let mut pending: BTreeSet<String> = seats.into_iter().collect();
+        let deadline = Instant::now() + o.join_wait;
+        let mut cursor = until;
+        while !pending.is_empty() {
+            for r in store
+                .read_all::<Event>(&journal::log_stream(id), cursor)
+                .await?
+            {
+                cursor = r.seq + 1;
+                match r.value {
+                    Event::Turn(t) if t.round == round && pending.remove(&t.agent) => {
+                        if !o.quiet {
+                            println!("{}", crate::report::turn_line(r.seq, &t, state_ref));
+                        }
+                        result.turns.push((r.seq, t));
+                    }
+                    Event::Fail {
+                        agent,
+                        round: fr,
+                        error,
+                    } if fr == round && pending.remove(&agent) => {
+                        result.failures.push((agent, error));
+                    }
+                    _ => {}
+                }
+            }
+            if pending.is_empty() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                for agent in std::mem::take(&mut pending) {
+                    let error = format!("nobody served this seat within {:?}", o.join_wait);
+                    let fail = Event::Fail {
+                        agent: agent.clone(),
+                        round,
+                        error: error.clone(),
+                    };
+                    let seq = journal::append(store, id, &fail).await?;
+                    if !o.quiet {
+                        println!("#{seq} r{round} {agent} FAILED: {error}");
+                    }
+                    result.failures.push((agent, error));
+                }
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
         }
         journal::sync_channels(store, id).await?;
         let moved = result.turns.iter().any(|(_, t)| {
@@ -565,4 +649,183 @@ pub async fn probe(
     )
     .await?;
     Ok((seq, reply, confidence))
+}
+
+pub struct JoinOpts {
+    pub name: String,
+    /// human, claude, codex or script:<command>
+    pub backend: String,
+    pub model: Option<String>,
+    pub once: bool,
+    pub timeout: Duration,
+}
+
+/// Serve one seat: wait for the experiment to open a round for it, show (or
+/// send a model) exactly what an agent in that seat would see, and append the
+/// reply as a normal turn. Works from any machine that can reach the basin.
+pub async fn join(store: &Store, id: &str, o: &JoinOpts) -> Result<()> {
+    if o.backend != "human" {
+        model::validate_backend(&o.backend)?;
+    }
+    let log = journal::log_stream(id);
+    let mut seen_tail = u64::MAX;
+    eprintln!(
+        "{} joined {id}; waiting for a turn (Ctrl-C to leave)",
+        o.name
+    );
+    loop {
+        let tail = store.tail(&log).await?;
+        if tail == seen_tail {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            continue;
+        }
+        seen_tail = tail;
+        let s = State::load(store, id).await?;
+        let def = s
+            .agents
+            .get(&o.name)
+            .ok_or_else(|| Error::Invalid(format!("no agent {:?} in {id}", o.name)))?
+            .def
+            .clone();
+        if def.backend != "join" {
+            return Err(Error::Invalid(format!(
+                "{} is run by {}, not an open seat. Make it one with `parallax agent {id} {} --backend join`",
+                o.name, def.backend, o.name
+            )));
+        }
+        let answered: BTreeSet<u32> = s
+            .events
+            .iter()
+            .filter_map(|r| match &r.value {
+                Event::Turn(t) if t.agent == o.name => Some(t.round),
+                Event::Fail { agent, round, .. } if *agent == o.name => Some(*round),
+                _ => None,
+            })
+            .collect();
+        let open: Vec<(u32, u64)> = s
+            .events
+            .iter()
+            .filter_map(|r| match &r.value {
+                Event::Ask {
+                    agent,
+                    round,
+                    until,
+                } if *agent == o.name && !answered.contains(round) => Some((*round, *until)),
+                _ => None,
+            })
+            .collect();
+        for (round, until) in open {
+            let snap = s.at(until);
+            let (system, text, sch) = (
+                system_prompt(&snap, &o.name),
+                input(&snap, &o.name),
+                schema(&snap, &o.name),
+            );
+            let (inbox, omitted) = snap.inbox(&o.name);
+            let started = Instant::now();
+            let reply = if o.backend == "human" {
+                human(&snap, &o.name, &text)
+            } else {
+                model::call(&Call {
+                    backend: &o.backend,
+                    model: o.model.as_deref().or(def.model.as_deref()),
+                    effort: def.effort.as_deref(),
+                    tools: &def.tools,
+                    cwd: def.cwd.as_deref(),
+                    system: &system,
+                    input: &text,
+                    schema: &sch,
+                    meta: json!({"experiment": id, "agent": o.name, "round": round}),
+                    timeout: o.timeout,
+                })
+                .await
+            };
+            let event = outcome(
+                &snap,
+                &o.name,
+                round,
+                until,
+                text,
+                inbox,
+                omitted,
+                reply,
+                started.elapsed(),
+            );
+            let seq = journal::append(store, id, &event).await?;
+            match &event {
+                Event::Turn(t) => println!("{}", crate::report::turn_line(seq, t, &snap)),
+                Event::Fail { error, .. } => {
+                    println!("#{seq} r{round} {} FAILED: {}", o.name, clip(error, 400))
+                }
+                _ => {}
+            }
+            if o.once {
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn ask_line(prompt: &str) -> Result<String> {
+    use std::io::Write as _;
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line)? == 0 {
+        return Err(Error::Invalid(
+            "input closed before the turn was finished".into(),
+        ));
+    }
+    Ok(line.trim().to_owned())
+}
+
+/// A person takes the turn at the terminal.
+fn human(s: &State, name: &str, input: &str) -> Result<model::Reply> {
+    println!("\n──────── your turn, {name} ────────\n{input}");
+    let options = &s.brief.options;
+    let answer = if options.is_empty() {
+        ask_line("Your answer: ")?
+    } else {
+        for (i, o) in options.iter().enumerate() {
+            println!("  {}. {o}", i + 1);
+        }
+        loop {
+            let a = ask_line(&format!("Your answer [1-{}]: ", options.len()))?;
+            if let Some(o) = a
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| options.get(i.wrapping_sub(1)))
+            {
+                break o.clone();
+            }
+            if options.contains(&a) {
+                break a;
+            }
+            println!("  pick a number from the list");
+        }
+    };
+    let confidence = ask_line("Confidence 0-1 [0.5]: ")?
+        .parse::<f64>()
+        .unwrap_or(0.5);
+    let a = &s.agents[name];
+    let mut posts = vec![];
+    for (ch, acc) in &a.access {
+        if acc.write {
+            let text = ask_line(&format!("Post to {ch} (blank for none): "))?;
+            if !text.is_empty() {
+                posts.push(json!({"to": ch, "text": text}));
+            }
+        }
+    }
+    let memory = match ask_line("Private note to yourself (blank keeps the last one): ")? {
+        m if m.is_empty() => a.memory.clone(),
+        m => m,
+    };
+    Ok(model::Reply {
+        value: json!({"posts": posts, "answer": answer, "confidence": confidence, "memory": memory, "ops": []}),
+        cost_usd: None,
+        tokens: None,
+        tool_steps: None,
+        model_id: None,
+    })
 }

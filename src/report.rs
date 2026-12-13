@@ -180,6 +180,18 @@ pub fn event_line(r: &Record<Event>, s: &State, full: bool) -> String {
             }
         ),
         Event::Note { text } => format!("#{seq} note: {text}"),
+        Event::Ask { agent, round, .. } => format!("#{seq} r{round} seat open for {agent}"),
+        Event::Report {
+            by,
+            text,
+            answer,
+            confidence,
+            ..
+        } => format!(
+            "#{seq} report by {by}: {} ({confidence:.2})\n{}",
+            clip(answer, 200),
+            if full { text.clone() } else { clip(text, 400) }
+        ),
         Event::Fork { from, at } => format!("#{seq} fork of {from} at #{at}"),
     }
 }

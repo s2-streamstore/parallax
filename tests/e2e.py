@@ -246,6 +246,61 @@ def test_export_stable_and_tools_prompt():
     assert "Use your tools (WebSearch)" in turns["a"] and "Use your tools" not in turns["b"]
 
 
+def test_join_human_model_and_timeout():
+    px("new", "t11", "-q", "q", "--options", "disk,credentials", "--truth", "credentials")
+    px("agent", "t11", "a", "--backend", AGENT, "--context", "disk note")
+    px("agent", "t11", "h", "--backend", "join", "--context", "HTTP 403")
+    px("wire", "t11", "all")
+    px("join", "t11", "--as", "a", "--once", ok=False)  # not an open seat
+    # A person takes the seat: answer 2, confidence, one post, no note.
+    step = subprocess.Popen([BIN, "--local", "step", "t11", "--join-timeout", "30"], stdout=subprocess.PIPE, text=True, env=ENV)
+    out = px("join", "t11", "--as", "h", "--once", stdin="2\n0.8\nI saw an HTTP 403 in the logs\n\n")
+    assert "your turn, h" in out and "HTTP 403" in out and "credentials (0.80)" in out
+    assert "waiting for h" in step.communicate(timeout=60)[0]
+    turns = [e["event"] for e in events("t11") if e["event"]["t"] == "turn"]
+    h = next(t for t in turns if t["agent"] == "h")
+    assert h["out"]["answer"] == "credentials" and h["out"]["posts"] == [{"to": "all", "text": "I saw an HTTP 403 in the logs"}]
+    assert h["until"] == next(t for t in turns if t["agent"] == "a")["until"]  # same snapshot as the agents
+    # A model serves the same seat from another process; the agent has now read the person's post.
+    step = subprocess.Popen([BIN, "--local", "step", "t11", "--join-timeout", "30"], stdout=subprocess.PIPE, text=True, env=ENV)
+    px("join", "t11", "--as", "h", "--backend", AGENT, "--once")
+    step.communicate(timeout=60)
+    r = json.loads(px("round", "t11", "--json"))
+    assert r["agents"]["a"]["correct"] and r["agents"]["a"]["received"][0]["from"] == "h"
+    assert len(r["agents"]) == 2
+    # Nobody serves the seat: the round records a failure and moves on.
+    out = px("step", "t11", "--join-timeout", "1")
+    assert "nobody served this seat" in out
+    assert [e["event"]["agent"] for e in events("t11") if e["event"]["t"] == "fail"] == ["h"]
+    # A fork taken after round 2 does not inherit a stale open seat.
+    px("fork", "t11", "t11b", "--round", "2")
+    assert [e["event"]["round"] for e in events("t11b") if e["event"]["t"] == "ask"] == [1, 2]
+
+
+def test_research_designs():
+    assert "at most 10 model calls" in px("research", "Why did the backup fail?", "--id", "t12", "--backend", AGENT, "--dry-run")
+    out = px("research", "Why did the backup fail?", "--id", "t12", "--backend", AGENT, "--options", "disk,credentials")
+    assert "everyone now reads everyone" in out and "Synthesis:" in out and "report #" in out
+    ev = [e["event"] for e in events("t12")]
+    assert ev[-1]["t"] == "report" and ev[0]["budget"] == 10
+    s = json.loads(px("show", "t12", "--json"))["state"]
+    assert set(s["agents"]) == {"analyst", "empiricist", "auditor"}
+    assert s["agents"]["auditor"]["access"]["from-analyst"]["read"]
+    r1 = [e for e in ev if e["t"] == "turn" and e["round"] == 1]
+    assert all(t["delivered"] == [] for t in r1)  # round 1 is independent
+    # Adversarial: cohorts cannot read each other; the moderator reads both.
+    px("research", "q?", "--id", "t13", "--design", "adversarial", "-n", "2", "--rounds", "1", "--backend", AGENT)
+    s = json.loads(px("show", "t13", "--json"))["state"]
+    assert set(s["agents"]["case-1"]["access"]) == {"group-case", "guidance"}
+    assert s["agents"]["moderator"]["access"]["group-counter"] == {"read": True, "write": False}
+    # Delphi: panelists share nothing but the facilitator's statistics.
+    out = px("research", "q?", "--id", "t14", "--design", "delphi", "--rounds", "2", "--backend", AGENT)
+    assert "feedback: Round 1 panel answers (n=3)" in out
+    s = json.loads(px("show", "t14", "--json"))["state"]
+    assert set(s["agents"]["panelist-1"]["access"]) == {"feedback"}
+    px("research", "q?", "--id", "t15", "--design", "nope", "--backend", AGENT, ok=False)
+
+
 if __name__ == "__main__":
     try:
         for name, fn in list(globals().items()):

@@ -6,6 +6,7 @@ mod journal;
 mod lite;
 mod model;
 mod report;
+mod research;
 mod spec;
 mod store;
 mod topology;
@@ -182,6 +183,62 @@ enum Cmd {
         /// Stop early once no answer has changed for N rounds in a row
         #[arg(long, value_name = "N")]
         until_stable: Option<u32>,
+        /// Seconds a round waits for seats served by `parallax join`
+        #[arg(long, default_value_t = 600)]
+        join_timeout: u64,
+    },
+    /// Serve an open seat (an agent with backend `join`) as a person or a model, from any machine
+    Join {
+        id: String,
+        /// The seat to take
+        #[arg(long = "as")]
+        name: String,
+        /// human (answer at the terminal), claude, codex or script:<command>
+        #[arg(long, default_value = "human")]
+        backend: String,
+        #[arg(long)]
+        model: Option<String>,
+        /// Leave after one turn
+        #[arg(long)]
+        once: bool,
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+    },
+    /// From a question to a report: build a panel, adversarial or delphi run, run it and synthesize
+    Research {
+        question: String,
+        /// Experiment ID (default: derived from the question)
+        #[arg(long)]
+        id: Option<String>,
+        /// panel (independent, then cross-examination), adversarial (isolated cohorts and a moderator) or delphi
+        #[arg(long, default_value = "panel")]
+        design: String,
+        /// Researchers, cohort members or panelists (the moderator is extra)
+        #[arg(long, short = 'n', default_value_t = 3)]
+        agents: usize,
+        #[arg(long, short, default_value_t = 3)]
+        rounds: u32,
+        #[arg(long, default_value = "claude")]
+        backend: String,
+        #[arg(long)]
+        model: Option<String>,
+        /// Constrain answers to these choices (comma separated)
+        #[arg(long, value_delimiter = ',')]
+        options: Vec<String>,
+        /// Do not give agents web search
+        #[arg(long)]
+        no_web: bool,
+        /// Add an open seat for a person or remote agent to take with `parallax join` (repeatable)
+        #[arg(long)]
+        seat: Vec<String>,
+        #[arg(long, default_value_t = 8)]
+        parallel: usize,
+        #[arg(long, default_value_t = 600)]
+        timeout: u64,
+        #[arg(long, default_value_t = 600)]
+        join_timeout: u64,
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Ask agents a private question (agent name or *); recorded, never shown to agents
     Probe {
@@ -663,6 +720,7 @@ async fn run(cli: Cli) -> Result<()> {
             quiet,
             rewire,
             until_stable,
+            join_timeout,
         } => {
             let opts = turn::StepOpts {
                 rounds,
@@ -673,6 +731,7 @@ async fn run(cli: Cli) -> Result<()> {
                 quiet,
                 rewire,
                 stable: until_stable,
+                join_wait: Duration::from_secs(join_timeout),
             };
             let results = turn::step(&store, &id, &opts).await?;
             if !dry_run {
@@ -693,6 +752,80 @@ async fn run(cli: Cli) -> Result<()> {
                     }
                 );
             }
+        }
+        Cmd::Join {
+            id,
+            name,
+            backend,
+            model,
+            once,
+            timeout,
+        } => {
+            let opts = turn::JoinOpts {
+                name,
+                backend,
+                model,
+                once,
+                timeout: Duration::from_secs(timeout),
+            };
+            turn::join(&store, &id, &opts).await?;
+        }
+        Cmd::Research {
+            question,
+            id,
+            design,
+            agents,
+            rounds,
+            backend,
+            model,
+            options,
+            no_web,
+            seat,
+            parallel,
+            timeout,
+            join_timeout,
+            dry_run,
+        } => {
+            let question = text(&question)?;
+            let id = id.unwrap_or_else(|| {
+                let slug: String = question
+                    .to_lowercase()
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .filter(|w| w.len() > 3)
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join("-");
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() % 46656)
+                    .unwrap_or(0);
+                format!(
+                    "r-{}-{stamp}",
+                    if slug.is_empty() { "q".into() } else { slug }
+                )
+            });
+            let web = backend == "claude" && !no_web;
+            let opts = research::Opts {
+                question,
+                id,
+                design,
+                agents,
+                rounds,
+                backend,
+                model,
+                tools: if web {
+                    vec!["WebSearch".into(), "WebFetch".into()]
+                } else {
+                    vec![]
+                },
+                options: options.into_iter().map(|o| o.trim().to_owned()).collect(),
+                seats: seat,
+                parallel,
+                timeout: Duration::from_secs(timeout),
+                join_wait: Duration::from_secs(join_timeout),
+                dry_run,
+            };
+            research::run(&store, &opts).await?;
         }
         Cmd::Probe {
             id,
@@ -800,6 +933,7 @@ async fn run(cli: Cli) -> Result<()> {
                 quiet: true,
                 rewire,
                 stable: None,
+                join_wait: Duration::from_secs(timeout),
             };
             let runs = futures::stream::iter(names.iter().map(|name| {
                 let (store, opts) = (&store, &opts);
